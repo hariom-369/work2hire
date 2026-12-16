@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from app.llm_service import _build_config, _candidate_models
 from app.main import _parse_origins, _rate_hits, app
 from app.sanitize import sanitize
 from app.schemas import Contact, Education, Experience, Link, Project, ResumeProfile, SkillGroup
@@ -321,3 +322,16 @@ def test_rate_limit_blocks_excess_requests(monkeypatch):
         headers={"x-forwarded-for": "203.0.113.11"},
     )
     assert other.status_code == 415
+
+
+def test_llm_config_and_candidate_models(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    assert _candidate_models() == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
+
+    non_lite_cfg = _build_config("gemini-3.8-flash")
+    assert non_lite_cfg.thinking_config is not None
+    assert non_lite_cfg.thinking_config.thinking_budget == 0
+
+    lite_cfg = _build_config("gemini-3.5-flash-lite")
+    assert lite_cfg.thinking_config is None
