@@ -1,8 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export default function UploadZone({ onFile, loading, error }) {
   const [dragging, setDragging] = useState(false);
   const pick = (files) => !loading && files?.[0] && onFile(files[0]);
+
+  // Without this, a file dropped just outside the zone makes the browser leave the app to open it.
+  useEffect(() => {
+    const block = (e) => e.preventDefault();
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
 
   return (
     <main className="min-h-screen grid place-items-center bg-slate-50 p-6">

@@ -18,7 +18,7 @@ A full-stack web application that transforms an uploaded PDF resume into a clean
 ## Project Structure
 
 ```text
-resume-to-portfolio/
+work2hire/
 ├── backend/
 │   ├── app/
 │   │   ├── __init__.py
@@ -72,7 +72,7 @@ Install dependencies and configure environment variables:
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env
+cp .env.example .env    # Windows cmd: copy .env.example .env
 ```
 
 Edit `backend/.env` and set your `GEMINI_API_KEY` (never commit `.env`):
@@ -82,6 +82,8 @@ GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=gemini-3.8-flash
 GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 FRONTEND_ORIGIN=http://localhost:5173
+RATE_LIMIT_REQUESTS=20
+RATE_LIMIT_WINDOW_SECONDS=60
 ```
 
 Run tests and start the API server:
@@ -114,6 +116,7 @@ npm run build
 ## API Reference
 
 - `GET /api/health` — Returns `{"status": "ok"}`.
+- `GET /api/ready` — Returns `{"status": "ready"}` when `GEMINI_API_KEY` is configured, or `503 NOT_CONFIGURED` otherwise.
 - `POST /api/resume` — Accepts `multipart/form-data` with field `file` (PDF, up to 5 MB and 5 pages).
 
 Error responses use a consistent JSON format:
@@ -131,8 +134,25 @@ Error responses use a consistent JSON format:
 | 422 | `TOO_MANY_PAGES` | Exceeds 5 pages |
 | 422 | `NO_TEXT` | Fewer than 100 extracted characters (e.g., scanned/image PDF) |
 | 422 | `NOT_RESUME` | Document is not a resume or lacks a name |
+| 429 | `RATE_LIMITED` | Too many upload requests from the same client IP |
 | 500 | `NOT_CONFIGURED` | `GEMINI_API_KEY` is missing on the server |
 | 502 | `PARSE_FAILED` | Both primary and fallback Gemini models failed |
+
+## Deployment
+
+### Option A: Single-Container Docker (Railway, Render, Fly.io, Cloud Run)
+
+A multi-stage [Dockerfile](Dockerfile) builds the React frontend and serves it directly from FastAPI alongside `/api/*`:
+
+```bash
+docker build -t work2hire .
+docker run -p 8000:8000 -e GEMINI_API_KEY=your_key_here work2hire
+```
+
+### Option B: Split Frontend + Backend (e.g. Vercel + Render/Railway)
+
+1. **Backend:** Deploy `backend/` running `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers` with `GEMINI_API_KEY` and `FRONTEND_ORIGIN` (comma-separated origins allowed, e.g. `https://your-app.vercel.app`).
+2. **Frontend:** Deploy `frontend/` (`npm run build`, output `dist/`) with `VITE_API_URL=https://your-backend-domain.com`.
 
 ## Approach and Architecture
 

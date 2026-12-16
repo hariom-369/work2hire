@@ -1,13 +1,21 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import _parse_origins, _rate_hits, app
 from app.sanitize import sanitize
 from app.schemas import Contact, Education, Experience, Link, Project, ResumeProfile, SkillGroup
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _clear_rate_limit_state():
+    _rate_hits.clear()
+    yield
+    _rate_hits.clear()
 
 
 def _make_pdf(pages_text: list[str], uri: str | None = None) -> bytes:
@@ -226,3 +234,90 @@ def test_sanitize_drops_invented_and_unsafe_details():
     assert out.contact.phone is None
     assert [l.url for l in out.contact.links] == ["https://github.com/alex"]
     assert out.projects[0].url is None
+
+
+SOURCE_TEXT = "Alex alex@example.com +91 98765-43210 github.com/alex-sharma.\nIntern 2021 - 2025, rank 4321"
+
+
+@pytest.mark.parametrize(
+    "url, kept",
+    [
+        ("github.com/alex-sharma", True),
+        ("https://www.github.com/alex-sharma/", True),
+        ("  github.com/alex-sharma  ", True),
+        ("github.com/alex", False),
+        ("github.com", False),
+        ("hub.com/alex-sharma", False),
+        ("example.com", False),
+    ],
+)
+def test_sanitize_matches_whole_urls(url, kept):
+    profile = ResumeProfile(is_resume=True, projects=[Project(name="Demo", url=url)])
+    out = sanitize(profile, SOURCE_TEXT, [])
+    assert (out.projects[0].url is not None) is kept
+    if kept:
+        assert " " not in out.projects[0].url
+
+
+@pytest.mark.parametrize(
+    "email, kept",
+    [("alex@example.com", True), ("Alex@Example.com", True), ("x@example.com", False), ("alex@example.co", False)],
+)
+def test_sanitize_matches_whole_emails(email, kept):
+    profile = ResumeProfile(is_resume=True, contact=Contact(email=email))
+    assert (sanitize(profile, SOURCE_TEXT, []).contact.email is not None) is kept
+
+
+@pytest.mark.parametrize(
+    "phone, kept",
+    [
+        ("+91 98765 43210", True),
+        ("9876543210", True),
+        ("2021 2025", False),
+        ("2025 4321", False),
+        ("4321", False),
+    ],
+)
+def test_sanitize_verifies_phone_numbers(phone, kept):
+    profile = ResumeProfile(is_resume=True, contact=Contact(phone=phone))
+    assert (sanitize(profile, SOURCE_TEXT, []).contact.phone is not None) is kept
+
+
+def test_ready_checks_api_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    res = client.get("/api/ready")
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "NOT_CONFIGURED"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    res = client.get("/api/ready")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ready"}
+
+
+def test_parse_origins_handles_multiple_and_trailing_slashes():
+    assert _parse_origins(None) == ["http://localhost:5173"]
+    assert _parse_origins(" https://app.example.com/ , https://preview.example.com ") == [
+        "https://app.example.com",
+        "https://preview.example.com",
+    ]
+
+
+def test_rate_limit_blocks_excess_requests(monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_REQUESTS", "2")
+    monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+    headers = {"x-forwarded-for": "203.0.113.10"}
+
+    assert client.post("/api/resume", files={"file": ("a.txt", b"hello", "text/plain")}, headers=headers).status_code == 415
+    assert client.post("/api/resume", files={"file": ("a.txt", b"hello", "text/plain")}, headers=headers).status_code == 415
+    res = client.post("/api/resume", files={"file": ("a.txt", b"hello", "text/plain")}, headers=headers)
+    assert res.status_code == 429
+    assert res.json()["error"]["code"] == "RATE_LIMITED"
+
+    # Different client IP is not blocked.
+    other = client.post(
+        "/api/resume",
+        files={"file": ("a.txt", b"hello", "text/plain")},
+        headers={"x-forwarded-for": "203.0.113.11"},
+    )
+    assert other.status_code == 415
